@@ -1,0 +1,55 @@
+# =============================================================================
+# Global Variables - Tüm Raspberry Pi Cihazları
+# =============================================================================
+
+# ---------------------------------------------------------------------------
+# Kullanıcı Yönetimi
+# ---------------------------------------------------------------------------
+# Oluşturulacak yeni sudo kullanıcısı
+deploy_user: erol
+deploy_user_shell: /bin/bash
+deploy_user_groups: "sudo,adm,dialout,gpio,i2c,spi"
+
+# Devre dışı bırakılacak varsayılan kullanıcı
+default_user: pi
+
+# SSH public key (control node'daki public key)
+ssh_public_key_file: "~/.ssh/id_rsa_rpi_fleet.pub"
+
+# ---------------------------------------------------------------------------
+# SSH Güvenlik Ayarları
+# ---------------------------------------------------------------------------
+sshd_port: 22
+sshd_password_auth: "no"
+sshd_root_login: "no"
+sshd_permit_empty_passwords: "no"
+sshd_max_auth_tries: 3
+sshd_client_alive_interval: 300
+sshd_client_alive_count_max: 2
+sshd_allowed_users: "{{ deploy_user }}"
+
+# ---------------------------------------------------------------------------
+# Uygulama Deployment
+# ---------------------------------------------------------------------------
+app_repo_url: "git@github.com:erol/aframe-app.git"
+app_deploy_path: "/home/{{ deploy_user }}/app"
+app_branch: main
+app_service_name: aframe-app
+
+# Uygulama çalıştırma ayarları
+app_working_directory: "/home/{{ deploy_user }}/app"
+app_exec_start: "/usr/bin/python3 /home/{{ deploy_user }}/app/main.py"
+app_environment: "production"
+
+# ---------------------------------------------------------------------------
+# Sistem Ayarları
+# ---------------------------------------------------------------------------
+timezone: "Europe/Istanbul"
+locale: "en_US.UTF-8"
+
+# ---------------------------------------------------------------------------
+# Vault ile şifrelenmiş değişkenler (vault.yml'den gelir)
+# ---------------------------------------------------------------------------
+# vault_pi_ssh_password    → pi kullanıcısının SSH parolası
+# vault_deploy_user_password → erol kullanıcısının hash'lenmiş parolası
+# vault_github_deploy_key  → GitHub SSH deploy key (private)

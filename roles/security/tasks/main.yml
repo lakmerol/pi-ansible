@@ -1,0 +1,293 @@
+---
+# =============================================================================
+# Security Role - SSH Hardening & User Management
+# =============================================================================
+# Bu role şunları yapar:
+#   1. Yeni sudo kullanıcısı (erol) oluşturur
+#   2. SSH public key ekler
+#   3. SSH'ı sıkılaştırır (password auth kapalı, root login kapalı)
+#   4. Varsayılan "pi" kullanıcısını devre dışı bırakır
+#   5. Temel güvenlik paketlerini kurar
+#
+# İdempotent: Tekrar çalıştırıldığında güvenle aynı sonucu verir.
+# =============================================================================
+
+# ---------------------------------------------------------------------------
+# 1. Sistem Güncellemesi & Temel Güvenlik Paketleri
+# ---------------------------------------------------------------------------
+- name: Paket listesini güncelle
+  ansible.builtin.apt:
+    update_cache: yes
+    cache_valid_time: 3600
+  tags: [packages]
+
+- name: Temel güvenlik paketlerini kur
+  ansible.builtin.apt:
+    name:
+      - ufw
+      - fail2ban
+      - unattended-upgrades
+      - apt-listchanges
+    state: present
+  tags: [packages]
+
+# ---------------------------------------------------------------------------
+# 2. Deploy Kullanıcısı Oluşturma (erol)
+# ---------------------------------------------------------------------------
+- name: "Deploy kullanıcısı '{{ deploy_user }}' oluştur"
+  ansible.builtin.user:
+    name: "{{ deploy_user }}"
+    password: "{{ vault_deploy_user_password }}"
+    shell: "{{ deploy_user_shell }}"
+    groups: "{{ deploy_user_groups }}"
+    append: yes
+    create_home: yes
+    state: present
+  tags: [user]
+
+- name: "{{ deploy_user }} için passwordless sudo tanımla"
+  ansible.builtin.copy:
+    content: "{{ deploy_user }} ALL=(ALL) NOPASSWD:ALL\n"
+    dest: "/etc/sudoers.d/{{ deploy_user }}"
+    owner: root
+    group: root
+    mode: "0440"
+    validate: "visudo -cf %s"
+  tags: [user]
+
+# ---------------------------------------------------------------------------
+# 3. SSH Key Yönetimi
+# ---------------------------------------------------------------------------
+- name: "{{ deploy_user }} için .ssh dizini oluştur"
+  ansible.builtin.file:
+    path: "/home/{{ deploy_user }}/.ssh"
+    state: directory
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_user }}"
+    mode: "0700"
+  tags: [ssh-key]
+
+- name: "SSH public key'i authorized_keys'e ekle"
+  ansible.builtin.authorized_key:
+    user: "{{ deploy_user }}"
+    state: present
+    key: "{{ lookup('file', ssh_public_key_file) }}"
+    exclusive: no
+  tags: [ssh-key]
+
+# ---------------------------------------------------------------------------
+# 4. SSH Key ile Bağlantı Testi (devam etmeden önce doğrula)
+# ---------------------------------------------------------------------------
+- name: "Yeni kullanıcı ile SSH key bağlantısını doğrula"
+  ansible.builtin.command:
+    cmd: "ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=no {{ deploy_user }}@{{ ansible_host }} echo ok"
+  delegate_to: localhost
+  become: no
+  changed_when: false
+  register: ssh_key_test
+  failed_when: false
+  tags: [ssh-key, verify]
+
+- name: "SSH key bağlantı durumunu raporla"
+  ansible.builtin.debug:
+    msg: >-
+      SSH key bağlantısı {{ 'BAŞARILI' if ssh_key_test.rc == 0 else 'BAŞARISIZ - devam etmeden önce kontrol edin!' }}
+  tags: [ssh-key, verify]
+
+# ---------------------------------------------------------------------------
+# 5. SSHD Sıkılaştırma
+# ---------------------------------------------------------------------------
+# Önce mevcut sshd_config'i yedekle
+- name: sshd_config yedeği oluştur
+  ansible.builtin.copy:
+    src: /etc/ssh/sshd_config
+    dest: /etc/ssh/sshd_config.bak.{{ ansible_date_time.iso8601_basic_short }}
+    remote_src: yes
+    force: no
+  tags: [sshd]
+
+# Her bir SSHD ayarını ayrı ayrı uygula (idempotent)
+- name: "SSHD: Password authentication kapat"
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: "^#?PasswordAuthentication"
+    line: "PasswordAuthentication {{ sshd_password_auth }}"
+    state: present
+    validate: "sshd -t -f %s"
+  notify: sshd_reload
+  tags: [sshd]
+
+- name: "SSHD: Root login kapat"
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: "^#?PermitRootLogin"
+    line: "PermitRootLogin {{ sshd_root_login }}"
+    state: present
+    validate: "sshd -t -f %s"
+  notify: sshd_reload
+  tags: [sshd]
+
+- name: "SSHD: Empty password kapat"
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: "^#?PermitEmptyPasswords"
+    line: "PermitEmptyPasswords {{ sshd_permit_empty_passwords }}"
+    state: present
+    validate: "sshd -t -f %s"
+  notify: sshd_reload
+  tags: [sshd]
+
+- name: "SSHD: Max auth tries sınırla"
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: "^#?MaxAuthTries"
+    line: "MaxAuthTries {{ sshd_max_auth_tries }}"
+    state: present
+    validate: "sshd -t -f %s"
+  notify: sshd_reload
+  tags: [sshd]
+
+- name: "SSHD: Sadece izin verilen kullanıcıları ayarla"
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: "^#?AllowUsers"
+    line: "AllowUsers {{ sshd_allowed_users }}"
+    state: present
+    validate: "sshd -t -f %s"
+  notify: sshd_reload
+  tags: [sshd]
+
+- name: "SSHD: Client alive interval ayarla"
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: "^#?ClientAliveInterval"
+    line: "ClientAliveInterval {{ sshd_client_alive_interval }}"
+    state: present
+    validate: "sshd -t -f %s"
+  notify: sshd_reload
+  tags: [sshd]
+
+- name: "SSHD: Client alive count max ayarla"
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: "^#?ClientAliveCountMax"
+    line: "ClientAliveCountMax {{ sshd_client_alive_count_max }}"
+    state: present
+    validate: "sshd -t -f %s"
+  notify: sshd_reload
+  tags: [sshd]
+
+- name: "SSHD: Protocol 2 zorla"
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: "^#?Protocol"
+    line: "Protocol 2"
+    state: present
+    validate: "sshd -t -f %s"
+  notify: sshd_reload
+  tags: [sshd]
+
+- name: "SSHD: X11 forwarding kapat"
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: "^#?X11Forwarding"
+    line: "X11Forwarding no"
+    state: present
+    validate: "sshd -t -f %s"
+  notify: sshd_reload
+  tags: [sshd]
+
+# ---------------------------------------------------------------------------
+# 6. SSHD Konfigürasyon Doğrulama
+# ---------------------------------------------------------------------------
+- name: "SSHD konfigürasyon syntax testi"
+  ansible.builtin.command:
+    cmd: sshd -t
+  changed_when: false
+  register: sshd_syntax_check
+  tags: [sshd, verify]
+
+- name: "SSHD syntax hatası varsa durdur"
+  ansible.builtin.fail:
+    msg: "SSHD konfigürasyon hatası tespit edildi! Değişiklikler uygulanmayacak."
+  when: sshd_syntax_check.rc != 0
+  tags: [sshd, verify]
+
+# Handler'ı şimdi çalıştır (flush) - sonraki adımda pi devre dışı kalacak
+- name: Bekleyen handler'ları çalıştır
+  ansible.builtin.meta: flush_handlers
+  tags: [sshd]
+
+# ---------------------------------------------------------------------------
+# 7. Varsayılan "pi" Kullanıcısını Devre Dışı Bırak
+# ---------------------------------------------------------------------------
+# NOT: Bu adım EN SON çalışmalıdır, çünkü ilk bağlantıda pi kullanıcısı kullanılır.
+- name: "Yeni kullanıcı ile SSH bağlantısı doğrulandı mı kontrol et"
+  ansible.builtin.fail:
+    msg: >
+      SSH key bağlantısı doğrulanamadı! pi kullanıcısı devre dışı bırakılmayacak.
+      Lütfen {{ deploy_user }} kullanıcısının SSH key ile bağlanabildiğinden emin olun.
+  when: ssh_key_test.rc != 0
+  tags: [user]
+
+- name: "pi kullanıcısının shell'ini /usr/sbin/nologin yap"
+  ansible.builtin.user:
+    name: "{{ default_user }}"
+    shell: /usr/sbin/nologin
+  when: ssh_key_test.rc == 0
+  tags: [user]
+
+- name: "pi kullanıcısının hesabını kilitle"
+  ansible.builtin.command:
+    cmd: "passwd -l {{ default_user }}"
+  changed_when: false
+  when: ssh_key_test.rc == 0
+  tags: [user]
+
+# ---------------------------------------------------------------------------
+# 8. Firewall (UFW) Temel Kuralları
+# ---------------------------------------------------------------------------
+- name: "UFW: SSH portuna izin ver"
+  community.general.ufw:
+    rule: allow
+    port: "{{ sshd_port | string }}"
+    proto: tcp
+  tags: [firewall]
+
+- name: "UFW: Varsayılan gelen trafiği reddet"
+  community.general.ufw:
+    default: deny
+    direction: incoming
+  tags: [firewall]
+
+- name: "UFW: Varsayılan giden trafiğe izin ver"
+  community.general.ufw:
+    default: allow
+    direction: outgoing
+  tags: [firewall]
+
+- name: "UFW: Firewall'u etkinleştir"
+  community.general.ufw:
+    state: enabled
+  tags: [firewall]
+
+# ---------------------------------------------------------------------------
+# 9. Fail2Ban Konfigürasyonu
+# ---------------------------------------------------------------------------
+- name: Fail2Ban SSH jail konfigürasyonu
+  ansible.builtin.copy:
+    content: |
+      [sshd]
+      enabled = true
+      port = {{ sshd_port }}
+      filter = sshd
+      logpath = /var/log/auth.log
+      maxretry = 3
+      bantime = 3600
+      findtime = 600
+    dest: /etc/fail2ban/jail.d/sshd.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: fail2ban_restart
+  tags: [fail2ban]

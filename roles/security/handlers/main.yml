@@ -1,0 +1,21 @@
+---
+# =============================================================================
+# Security Handlers
+# =============================================================================
+# SSH restart yerine reload kullanılır:
+#   - reload: Mevcut bağlantıları KORUR, yeni config'i yükler
+#   - restart: Tüm bağlantıları KESER (tehlikeli!)
+# =============================================================================
+
+- name: sshd_reload
+  ansible.builtin.systemd:
+    name: sshd
+    state: reloaded
+  listen: sshd_reload
+
+- name: fail2ban_restart
+  ansible.builtin.systemd:
+    name: fail2ban
+    state: restarted
+    enabled: yes
+  listen: fail2ban_restart

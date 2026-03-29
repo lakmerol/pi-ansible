@@ -1,0 +1,48 @@
+# {{ ansible_managed }}
+# =============================================================================
+# {{ app_service_name }} - Managed by Ansible
+# =============================================================================
+
+[Unit]
+Description=AFrame Application Service
+Documentation=https://github.com/erol/aframe-app
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{ deploy_user }}
+Group={{ deploy_user }}
+WorkingDirectory={{ app_working_directory }}
+
+# Virtual environment varsa onu kullan
+{% if requirements_file is defined and requirements_file.stat is defined and requirements_file.stat.exists %}
+ExecStart={{ app_deploy_path }}/venv/bin/python3 {{ app_deploy_path }}/main.py
+{% else %}
+ExecStart={{ app_exec_start }}
+{% endif %}
+
+# Environment
+Environment=APP_ENV={{ app_environment }}
+Environment=PYTHONUNBUFFERED=1
+
+# Restart politikası
+Restart=on-failure
+RestartSec=10
+StartLimitBurst=5
+StartLimitIntervalSec=60
+
+# Güvenlik sıkılaştırma
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths={{ app_deploy_path }}
+PrivateTmp=yes
+
+# Loglama
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier={{ app_service_name }}
+
+[Install]
+WantedBy=multi-user.target

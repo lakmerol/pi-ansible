@@ -1,0 +1,39 @@
+# =============================================================================
+# Ansible Project .gitignore
+# =============================================================================
+
+# Vault password file (KESİNLİKLE commit etmeyin!)
+.vault_password
+
+# Ansible runtime
+*.retry
+.retry/
+.facts_cache/
+facts_output/
+ansible.log
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Python
+__pycache__/
+*.pyc
+.env
+venv/
+
+# SSH keys (yanlışlıkla commit edilmesini önle)
+*.pem
+id_rsa*
+*.key
+
+# Temporary
+tmp/
+temp/

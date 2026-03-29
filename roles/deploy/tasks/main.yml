@@ -1,0 +1,192 @@
+---
+# =============================================================================
+# Deploy Role - Git Clone/Pull & Systemd Service Yönetimi
+# =============================================================================
+# Bu role şunları yapar:
+#   1. Git ve bağımlılıkları kurar
+#   2. GitHub SSH deploy key yapılandırır
+#   3. Repo yoksa clone, varsa pull yapar
+#   4. Python bağımlılıklarını kurar (varsa)
+#   5. Systemd service dosyası oluşturur ve uygulamayı yönetir
+#
+# İdempotent: Tekrar çalıştırıldığında güvenle aynı sonucu verir.
+# =============================================================================
+
+# ---------------------------------------------------------------------------
+# 1. Gerekli Paketler
+# ---------------------------------------------------------------------------
+- name: Git ve bağımlılıkları kur
+  ansible.builtin.apt:
+    name:
+      - git
+      - python3
+      - python3-pip
+      - python3-venv
+    state: present
+    update_cache: yes
+    cache_valid_time: 3600
+  tags: [packages]
+
+# ---------------------------------------------------------------------------
+# 2. GitHub SSH Deploy Key Yapılandırması
+# ---------------------------------------------------------------------------
+- name: "{{ deploy_user }} için .ssh dizinini oluştur"
+  ansible.builtin.file:
+    path: "/home/{{ deploy_user }}/.ssh"
+    state: directory
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_user }}"
+    mode: "0700"
+  tags: [git-ssh]
+
+- name: GitHub SSH deploy key dosyasını yaz
+  ansible.builtin.copy:
+    content: "{{ vault_github_deploy_key }}"
+    dest: "/home/{{ deploy_user }}/.ssh/github_deploy_key"
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_user }}"
+    mode: "0600"
+  no_log: true
+  tags: [git-ssh]
+
+- name: GitHub SSH config ayarla
+  ansible.builtin.copy:
+    content: |
+      Host github.com
+        HostName github.com
+        User git
+        IdentityFile /home/{{ deploy_user }}/.ssh/github_deploy_key
+        IdentitiesOnly yes
+        StrictHostKeyChecking accept-new
+    dest: "/home/{{ deploy_user }}/.ssh/config"
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_user }}"
+    mode: "0600"
+  tags: [git-ssh]
+
+# ---------------------------------------------------------------------------
+# 3. Repo Yönetimi (Clone veya Pull)
+# ---------------------------------------------------------------------------
+- name: "Repo dizini var mı kontrol et"
+  ansible.builtin.stat:
+    path: "{{ app_deploy_path }}/.git"
+  register: repo_stat
+  tags: [deploy]
+
+- name: "Repo yoksa clone et"
+  ansible.builtin.git:
+    repo: "{{ app_repo_url }}"
+    dest: "{{ app_deploy_path }}"
+    version: "{{ app_branch }}"
+    accept_hostkey: yes
+    key_file: "/home/{{ deploy_user }}/.ssh/github_deploy_key"
+    force: no
+  become: yes
+  become_user: "{{ deploy_user }}"
+  when: not repo_stat.stat.exists
+  register: git_clone
+  tags: [deploy]
+
+- name: "Repo varsa pull yap"
+  ansible.builtin.git:
+    repo: "{{ app_repo_url }}"
+    dest: "{{ app_deploy_path }}"
+    version: "{{ app_branch }}"
+    accept_hostkey: yes
+    key_file: "/home/{{ deploy_user }}/.ssh/github_deploy_key"
+    update: yes
+    force: no
+  become: yes
+  become_user: "{{ deploy_user }}"
+  when: repo_stat.stat.exists
+  register: git_pull
+  tags: [deploy]
+
+- name: "Repo dizini sahipliğini doğrula"
+  ansible.builtin.file:
+    path: "{{ app_deploy_path }}"
+    state: directory
+    owner: "{{ deploy_user }}"
+    group: "{{ deploy_user }}"
+    recurse: yes
+  tags: [deploy]
+
+# ---------------------------------------------------------------------------
+# 4. Python Bağımlılıkları (requirements.txt varsa)
+# ---------------------------------------------------------------------------
+- name: "requirements.txt var mı kontrol et"
+  ansible.builtin.stat:
+    path: "{{ app_deploy_path }}/requirements.txt"
+  register: requirements_file
+  tags: [dependencies]
+
+- name: "Python virtual environment oluştur"
+  ansible.builtin.command:
+    cmd: "python3 -m venv {{ app_deploy_path }}/venv"
+    creates: "{{ app_deploy_path }}/venv/bin/activate"
+  become: yes
+  become_user: "{{ deploy_user }}"
+  when: requirements_file.stat.exists
+  tags: [dependencies]
+
+- name: "Python bağımlılıklarını kur"
+  ansible.builtin.pip:
+    requirements: "{{ app_deploy_path }}/requirements.txt"
+    virtualenv: "{{ app_deploy_path }}/venv"
+  become: yes
+  become_user: "{{ deploy_user }}"
+  when: requirements_file.stat.exists
+  tags: [dependencies]
+
+# ---------------------------------------------------------------------------
+# 5. Systemd Service Yapılandırması
+# ---------------------------------------------------------------------------
+- name: "Systemd service dosyasını oluştur"
+  ansible.builtin.template:
+    src: app.service.j2
+    dest: "/etc/systemd/system/{{ app_service_name }}.service"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: reload_systemd
+  tags: [service]
+
+- name: "Systemd daemon reload"
+  ansible.builtin.systemd:
+    daemon_reload: yes
+  tags: [service]
+
+- name: "Uygulamayı etkinleştir ve başlat"
+  ansible.builtin.systemd:
+    name: "{{ app_service_name }}"
+    state: started
+    enabled: yes
+  tags: [service]
+
+# ---------------------------------------------------------------------------
+# 6. Kod Değişikliği Varsa Uygulamayı Güvenle Yeniden Başlat
+# ---------------------------------------------------------------------------
+- name: "Kod değişikliği varsa uygulamayı yeniden başlat"
+  ansible.builtin.systemd:
+    name: "{{ app_service_name }}"
+    state: restarted
+  when: >
+    (git_clone is defined and git_clone.changed) or
+    (git_pull is defined and git_pull.changed)
+  tags: [service, deploy]
+
+# ---------------------------------------------------------------------------
+# 7. Sağlık Kontrolü
+# ---------------------------------------------------------------------------
+- name: "Uygulamanın çalıştığını doğrula"
+  ansible.builtin.systemd:
+    name: "{{ app_service_name }}"
+  register: service_status
+  tags: [verify]
+
+- name: "Servis durumunu raporla"
+  ansible.builtin.debug:
+    msg: >-
+      {{ app_service_name }} servisi: {{ service_status.status.ActiveState }}
+      (PID: {{ service_status.status.MainPID | default('N/A') }})
+  tags: [verify]

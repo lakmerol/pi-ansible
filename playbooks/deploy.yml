@@ -1,0 +1,46 @@
+---
+# =============================================================================
+# Deploy Playbook - Git Clone/Pull & Service Management
+# =============================================================================
+# Secure playbook çalıştırıldıktan SONRA kullanılır.
+# erol kullanıcısı + SSH key ile bağlanır.
+#
+# Kullanım:
+#   ansible-playbook playbooks/deploy.yml --ask-vault-pass
+#   veya: make deploy
+#
+# Sadece belirli bir depoda çalıştırma:
+#   ansible-playbook playbooks/deploy.yml --limit depo1
+# =============================================================================
+
+- name: Raspberry Pi Fleet - Uygulama Deployment
+  hosts: raspberries
+  become: yes
+  serial: 10                     # Aynı anda 10 cihazda deploy
+  max_fail_percentage: 10
+
+  pre_tasks:
+    - name: Hedef cihazlara erişilebilirliği kontrol et
+      ansible.builtin.ping:
+      tags: [always]
+
+    - name: "Deploy başlıyor"
+      ansible.builtin.debug:
+        msg: >-
+          Hedef: {{ ansible_hostname }}
+          | Repo: {{ app_repo_url }}
+          | Branch: {{ app_branch }}
+          | Path: {{ app_deploy_path }}
+      tags: [always]
+
+  roles:
+    - role: deploy
+      tags: [deploy]
+
+  post_tasks:
+    - name: "Deploy tamamlandı"
+      ansible.builtin.debug:
+        msg: >-
+          ✓ {{ ansible_hostname }} deploy tamamlandı.
+          Servis: {{ app_service_name }}
+      tags: [always]

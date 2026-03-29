@@ -1,0 +1,57 @@
+---
+# =============================================================================
+# Secure Playbook - SSH Hardening & User Setup
+# =============================================================================
+# İlk çalıştırmada pi kullanıcısı ile password authentication kullanılır.
+# Bu playbook tamamlandıktan sonra sadece erol kullanıcısı SSH key ile
+# bağlanabilir.
+#
+# Kullanım:
+#   ansible-playbook playbooks/secure.yml --ask-vault-pass
+#   veya: make secure
+#
+# Belirli cihazlarda çalıştırma:
+#   ansible-playbook playbooks/secure.yml --limit rpi-d1-001
+#
+# Dry-run (değişiklikleri uygulamadan test et):
+#   ansible-playbook playbooks/secure.yml --check --diff
+# =============================================================================
+
+- name: Raspberry Pi Fleet - Güvenlik Sıkılaştırma
+  hosts: raspberries
+  become: yes
+  serial: 5                      # Aynı anda en fazla 5 cihazda çalıştır
+  max_fail_percentage: 10        # %10'dan fazla hata olursa dur
+
+  pre_tasks:
+    - name: Hedef cihazlara erişilebilirliği kontrol et
+      ansible.builtin.ping:
+      tags: [always]
+
+    - name: Sistem bilgilerini topla
+      ansible.builtin.setup:
+        gather_subset:
+          - min
+          - network
+      tags: [always]
+
+    - name: "Cihaz bilgisi"
+      ansible.builtin.debug:
+        msg: >-
+          Hostname: {{ ansible_hostname }}
+          | IP: {{ ansible_default_ipv4.address | default('N/A') }}
+          | OS: {{ ansible_distribution }} {{ ansible_distribution_version }}
+      tags: [always]
+
+  roles:
+    - role: security
+      tags: [security]
+
+  post_tasks:
+    - name: "Güvenlik sıkılaştırma tamamlandı"
+      ansible.builtin.debug:
+        msg: >
+          ✓ {{ ansible_hostname }} güvenlik sıkılaştırması tamamlandı.
+          Artık inventory'deki ansible_user ve bağlantı bilgilerini
+          erol + SSH key ile güncelleyebilirsiniz.
+      tags: [always]

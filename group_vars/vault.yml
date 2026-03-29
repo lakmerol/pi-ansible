@@ -1,0 +1,28 @@
+# =============================================================================
+# Hassas Veriler - Ansible Vault ile Şifrelenmelidir
+# =============================================================================
+#
+# BU DOSYA ŞİFRELENMELİDİR:
+#   ansible-vault encrypt group_vars/vault.yml
+#
+# Düzenlemek için:
+#   ansible-vault edit group_vars/vault.yml
+#
+# Password hash oluşturmak için:
+#   python3 -c "from passlib.hash import sha512_crypt; print(sha512_crypt.using(rounds=5000).hash('YOUR_PASSWORD'))"
+#   veya: mkpasswd --method=sha-512
+# =============================================================================
+
+# Pi kullanıcısının mevcut SSH parolası (ilk bağlantı için)
+vault_pi_ssh_password: "raspberry"
+
+# Yeni deploy kullanıcısı (erol) için SHA-512 hash'lenmiş parola
+# Aşağıdaki örnek "ChangeMeNow2024!" parolasının hash'idir
+vault_deploy_user_password: "$6$rounds=5000$randomsalt$REPLACE_WITH_REAL_HASH"
+
+# GitHub SSH deploy key (private key içeriği)
+# repo Settings > Deploy Keys bölümünden public key'i ekleyin
+vault_github_deploy_key: |
+  -----BEGIN OPENSSH PRIVATE KEY-----
+  REPLACE_WITH_YOUR_ACTUAL_DEPLOY_KEY
+  -----END OPENSSH PRIVATE KEY-----
